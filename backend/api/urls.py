@@ -1,15 +1,12 @@
 from django.urls import path
 from . import views
-from rest_framework_simplejwt.views import (
-    TokenObtainPairView,
-    TokenRefreshView,
-)
 
 urlpatterns = [
     # Authentication
     path("register/", views.RegisterView.as_view(), name="register"),
-    path("login/", TokenObtainPairView.as_view(), name="token_obtain_pair"), # JWT Login
-    path("token/refresh/", TokenRefreshView.as_view(), name="token_refresh"), # JWT Refresh
+    path("login/", views.ThrottledTokenObtainPairView.as_view(), name="token_obtain_pair"), # JWT Login
+    path("token/refresh/", views.ThrottledTokenRefreshView.as_view(), name="token_refresh"), # JWT Refresh
+    path("auth/google/", views.GoogleAuthView.as_view(), name="google-auth"), # Google Sign-In
     path("profile/", views.UserProfileView.as_view(), name="user_profile"),
 
     # Tasks
@@ -29,8 +26,5 @@ urlpatterns = [
 
     # Analytics
     path("analytics/", views.AnalyticsView.as_view(), name="analytics"),
-
-    # SMART Goals Acknowledgement
-    path("acknowledge-smart/", views.AcknowledgeSmartGoalsView.as_view(), name="acknowledge-smart"),
 ]
 

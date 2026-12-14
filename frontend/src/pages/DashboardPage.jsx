@@ -1,43 +1,78 @@
 // src/pages/DashboardPage.jsx
 import React, { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import TaskListView from "../components/dashboard/TaskListView";
 import TaskCalendarView from "../components/dashboard/TaskCalendarView";
-import TaskModal from "../components/dashboard/TaskModal"; // For Create/Edit
-import { apiClient } from "../store/authStore"; // Use the configured axios instance
+import TaskModal from "../components/dashboard/TaskModal";
+import { Skeleton } from "@/components/ui/skeleton";
+import { api } from "../lib/api";
 import { useToast } from "@/components/ui/use-toast";
-import { PlusCircle } from "lucide-react";
-import { format } from 'date-fns';
+import { useLanguage } from "../context/LanguageContext";
+import { Flame, ListTodo, Plus, Timer, TrendingUp } from "lucide-react";
+import { format } from "date-fns";
+
+const getErrorMessage = (err, fallback) => {
+  const data = err.response?.data;
+  if (!data) return err.message || fallback;
+  if (typeof data === "string") return data;
+  if (Array.isArray(data)) return data.join(", ");
+  if (typeof data.detail === "string") return data.detail;
+  if (typeof data === "object") {
+    const messages = Object.values(data).flat().join("; ");
+    if (messages) return messages;
+  }
+  return fallback;
+};
 
 function DashboardPage() {
-  const [tasks, setTasks] = useState([]); // For List View (original tasks)
-  const [scheduledTasks, setScheduledTasks] = useState([]); // For Calendar View (scheduled instances)
+  const [tasks, setTasks] = useState([]);
+  const [scheduledTasks, setScheduledTasks] = useState([]);
+  const [analytics, setAnalytics] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [isQuickAdding, setIsQuickAdding] = useState(false);
   const [error, setError] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingTask, setEditingTask] = useState(null); // Task to edit in modal
+  const [editingTask, setEditingTask] = useState(null);
+  const [view, setView] = useState("list");
   const { toast } = useToast();
+  const { t, dateLocale } = useLanguage();
+
+  const formatLongDate = (date) =>
+    new Intl.DateTimeFormat(dateLocale, {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    }).format(date);
+  const formatShortDate = (date) =>
+    new Intl.DateTimeFormat(dateLocale, { month: "short", day: "numeric" }).format(date);
+  const headerDate = new Intl.DateTimeFormat(dateLocale, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  }).format(new Date());
 
   const fetchTasks = async () => {
     setIsLoading(true);
     setError(null);
     try {
-      // Fetch base tasks for List View and for creating new scheduled tasks if needed
-      const tasksResponse = await apiClient.get("/tasks/");
-      setTasks(tasksResponse.data || []); 
-
-      // Fetch scheduled task instances for Calendar View
-      const scheduledTasksResponse = await apiClient.get("/scheduled-tasks/");
+      const [tasksResponse, scheduledTasksResponse, analyticsResponse] = await Promise.all([
+        api.get("/tasks/"),
+        api.get("/scheduled-tasks/"),
+        // Analytics failure should never block the rest of the dashboard.
+        api.get("/analytics/").catch(() => ({ data: null })),
+      ]);
+      setTasks(tasksResponse.data || []);
       setScheduledTasks(scheduledTasksResponse.data || []);
-
+      setAnalytics(analyticsResponse.data || null);
     } catch (err) {
-      console.error("Failed to fetch tasks or scheduled tasks:", err);
-      const errorMessage = err.response?.data?.detail || err.message || "Failed to load dashboard data.";
+      console.error("Failed to fetch dashboard data:", err);
+      const errorMessage = getErrorMessage(err, t("toast.loadFailed"));
       setError(errorMessage);
-      toast({ variant: "destructive", title: "Error", description: errorMessage });
+      toast({ variant: "destructive", title: t("toast.error"), description: errorMessage });
     } finally {
       setIsLoading(false);
+      setIsInitialLoading(false);
     }
   };
 
@@ -46,12 +81,12 @@ function DashboardPage() {
   }, []);
 
   const handleOpenModal = (task = null) => {
-    if (task && task.task && typeof task.task === "object") { 
-        setEditingTask(task.task); 
-    } else if (task && task.id) { 
-        setEditingTask(task);
+    if (task && task.task && typeof task.task === "object") {
+      setEditingTask(task.task);
+    } else if (task && task.id) {
+      setEditingTask(task);
     } else {
-        setEditingTask(null); 
+      setEditingTask(null);
     }
     setIsModalOpen(true);
   };
@@ -63,7 +98,7 @@ function DashboardPage() {
 
   const handleSaveTask = async (taskDataFromModal) => {
     setIsLoading(true);
-    // Separate the schedule_on_date from the actual task data to be sent to /tasks/ endpoint
+    // Separate the schedule_on_date from the actual task data sent to /tasks/.
     const { schedule_on_date, ...actualTaskData } = taskDataFromModal;
 
     const isEditing = !!editingTask;
@@ -71,186 +106,311 @@ function DashboardPage() {
     const method = isEditing ? "put" : "post";
 
     try {
-      // Step 1: Save the base task (create or update)
-      const taskResponse = await apiClient[method](url, actualTaskData);
+      const taskResponse = await api[method](url, actualTaskData);
       const savedTask = taskResponse.data;
-      toast({ title: `Task ${isEditing ? "Updated" : "Created"}`, description: `"${savedTask.title}" saved successfully.` });
+      toast({
+        title: t(isEditing ? "toast.taskUpdated" : "toast.taskCreated"),
+        description: t("toast.taskSaved", { title: savedTask.title }),
+      });
 
-      // Step 2: If a schedule_on_date is provided, create a new scheduled task instance
-      // This applies mainly for new tasks or if we decide to allow re-scheduling on edit this way.
-      // For now, primarily for new tasks created via modal.
       if (schedule_on_date && savedTask && savedTask.id) {
         try {
-          const scheduledTaskPayload = {
-            task: savedTask.id, // ID of the newly created/updated task
-            scheduled_date: schedule_on_date, // YYYY-MM-DD format from modal
-            // Backend should handle user association and other defaults (e.g., is_completed=false)
-          };
-          await apiClient.post("/scheduled-tasks/", scheduledTaskPayload);
-          toast({ title: "Task Scheduled", description: `"${savedTask.title}" has been scheduled for ${format(new Date(schedule_on_date + 'T00:00:00'), "MMMM d, yyyy")}.` });
+          await api.post("/scheduled-tasks/", {
+            task: savedTask.id,
+            scheduled_date: schedule_on_date,
+          });
+          toast({
+            title: t("toast.taskScheduled"),
+            description: t("toast.taskScheduledFor", {
+              title: savedTask.title,
+              date: formatLongDate(new Date(`${schedule_on_date}T00:00:00`)),
+            }),
+          });
         } catch (scheduleErr) {
           console.error("Failed to schedule task:", scheduleErr.response?.data || scheduleErr.message);
-          // Provide more specific error for scheduling failure
-          const scheduleErrorMsg = scheduleErr.response?.data?.detail || 
-                                   (scheduleErr.response?.data && typeof scheduleErr.response.data === "object" ? JSON.stringify(scheduleErr.response.data) : scheduleErr.message) || 
-                                   "An unknown error occurred during scheduling.";
-          toast({ 
-            variant: "destructive", 
-            title: "Scheduling Error", 
-            description: `The task "${savedTask.title}" was saved, but failed to schedule: ${scheduleErrorMsg}` 
+          toast({
+            variant: "destructive",
+            title: t("toast.schedulingError"),
+            description: t("toast.scheduleFailed", {
+              title: savedTask.title,
+              error: getErrorMessage(scheduleErr, t("toast.unknownError")),
+            }),
           });
-          // Even if scheduling fails, the base task was saved. The user might need to schedule manually via wizard.
         }
       }
 
-      fetchTasks(); // Refresh both task lists (tasks and scheduledTasks)
+      await fetchTasks();
       handleCloseModal();
     } catch (err) {
       console.error(`Failed to ${isEditing ? "update" : "create"} task:`, err.response?.data || err.message);
-      const saveErrorMsg = err.response?.data?.detail || 
-                           (err.response?.data && typeof err.response.data === "object" ? JSON.stringify(err.response.data) : err.message) || 
-                           "An unknown error occurred while saving the task.";
-      toast({ variant: "destructive", title: "Error Saving Task", description: `Failed to save task. ${saveErrorMsg}` });
+      toast({
+        variant: "destructive",
+        title: t("toast.errorSavingTask"),
+        description: t("toast.saveTaskFailed", {
+          error: getErrorMessage(err, t("toast.unknownErrorFull")),
+        }),
+      });
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleQuickAdd = async (title) => {
+    setIsQuickAdding(true);
+    try {
+      const taskResponse = await api.post("/tasks/", { title });
+      const savedTask = taskResponse.data;
+
+      try {
+        await api.post("/scheduled-tasks/", {
+          task: savedTask.id,
+          scheduled_date: format(new Date(), "yyyy-MM-dd"),
+        });
+        toast({
+          title: t("toast.taskAdded"),
+          description: t("toast.taskAddedForToday", { title: savedTask.title }),
+        });
+      } catch (scheduleErr) {
+        toast({
+          variant: "destructive",
+          title: t("toast.schedulingError"),
+          description: t("toast.taskCreatedNotScheduled", { title: savedTask.title }),
+        });
+      }
+
+      await fetchTasks();
+      return true;
+    } catch (err) {
+      console.error("Failed to quick add task:", err.response?.data || err.message);
+      toast({
+        variant: "destructive",
+        title: t("toast.couldNotAddTask"),
+        description: getErrorMessage(err, t("toast.tryAgain")),
+      });
+      return false;
+    } finally {
+      setIsQuickAdding(false);
     }
   };
 
   const handleDeleteTask = async (taskId) => {
-    if (!window.confirm("Are you sure you want to delete this task? This will also remove all its scheduled instances.")) return;
-    
     setIsLoading(true);
     try {
-      await apiClient.delete(`/tasks/${taskId}/`);
-      toast({ title: "Task Deleted", description: "Task removed successfully." });
-      fetchTasks(); 
+      await api.delete(`/tasks/${taskId}/`);
+      toast({ title: t("toast.taskDeleted"), description: t("toast.taskRemoved") });
+      await fetchTasks();
     } catch (err) {
       console.error("Failed to delete task:", err);
-      toast({ variant: "destructive", title: "Error", description: "Failed to delete task." });
+      toast({ variant: "destructive", title: t("toast.error"), description: t("toast.deleteFailed") });
     } finally {
       setIsLoading(false);
     }
   };
-  
+
   const handleUpdateScheduledTaskPartial = async (scheduledTaskId, updateData) => {
     setIsLoading(true);
     try {
-        let response;
-        const originalTask = scheduledTasks.find(st => st.id === scheduledTaskId);
+      const response = await api.patch(`/scheduled-tasks/${scheduledTaskId}/`, updateData);
 
-        if (!originalTask) {
-            console.error("Scheduled task not found for update:", scheduledTaskId);
-            toast({ variant: "destructive", title: "Error", description: "Could not find the task to update." });
-            setIsLoading(false);
-            return;
-        }
+      setScheduledTasks((prevScheduledTasks) =>
+        prevScheduledTasks.map((st) => (st.id === scheduledTaskId ? response.data : st))
+      );
 
-        if (updateData.hasOwnProperty('scheduled_date')) {
-            // This is a date change, likely from drag-and-drop. Use PUT.
-            const payload = {
-                ...originalTask, // Spread existing fields from the task in state
-                scheduled_date: updateData.scheduled_date, // Apply the new date
-                // Ensure 'task' field is the ID of the base task
-                task: originalTask.task.id ? originalTask.task.id : originalTask.task, 
-            };
-            
-            response = await apiClient.put(`/scheduled-tasks/${scheduledTaskId}/`, payload);
-            toast({ title: "Task Rescheduled", description: `Task successfully moved to ${updateData.scheduled_date}.` });
-        } else {
-            // For other partial updates like 'is_completed', use PATCH.
-            response = await apiClient.patch(`/scheduled-tasks/${scheduledTaskId}/`, updateData);
-            toast({ title: "Task Updated", description: "Task status updated successfully." });
-        }
+      toast({
+        title: t(updateData.scheduled_date ? "toast.taskRescheduled" : "toast.taskUpdated"),
+        description: updateData.scheduled_date
+          ? t("toast.taskMovedTo", {
+              date: formatShortDate(new Date(`${updateData.scheduled_date}T00:00:00`)),
+            })
+          : t("toast.taskStatusUpdated"),
+      });
 
-        // Update local state with the response from the server
-        setScheduledTasks(prevScheduledTasks =>
-            prevScheduledTasks.map(st => (st.id === scheduledTaskId ? response.data : st))
-        );
-
-        fetchTasks(); // Refetch to ensure calendar and list views are consistent
-
+      await fetchTasks();
     } catch (err) {
-        console.error("Failed to update scheduled task:", err.response?.data || err.message);
-        let errorDetail = "Failed to update task.";
-        if (err.response?.data) {
-            if (typeof err.response.data === 'string') {
-                errorDetail = err.response.data;
-            } else if (Array.isArray(err.response.data)) {
-                errorDetail = err.response.data.join(", ");
-            } else if (typeof err.response.data.detail === 'string') {
-                errorDetail = err.response.data.detail;
-            } else if (typeof err.response.data === 'object') {
-                const messages = Object.values(err.response.data).flat().join("; ");
-                if (messages) errorDetail = messages;
-            }
-        } else if (err.message) {
-            errorDetail = err.message;
-        }
-        toast({ variant: "destructive", title: "Update Error", description: errorDetail });
+      console.error("Failed to update scheduled task:", err.response?.data || err.message);
+      toast({
+        variant: "destructive",
+        title: t("toast.updateError"),
+        description: getErrorMessage(err, t("toast.updateFailed")),
+      });
     } finally {
-        setIsLoading(false);
+      setIsLoading(false);
     }
-};
+  };
 
-  const handleUpdateTaskPartial = async (taskId, updateData) => {
+  const handleRescheduleOverdue = async (instances, targetDate) => {
+    if (!instances?.length) return;
     setIsLoading(true);
     try {
-        const response = await apiClient.patch(`/tasks/${taskId}/`, updateData);
-        setTasks(prevTasks => prevTasks.map(t => t.id === taskId ? response.data : t));
-        // If a base task property changes, it might affect how scheduled tasks are displayed or handled.
-        // For now, refetching all tasks to ensure consistency.
-        fetchTasks();
+      await Promise.all(
+        instances.map((instance) =>
+          api.patch(`/scheduled-tasks/${instance.id}/`, { scheduled_date: targetDate })
+        )
+      );
+      toast({
+        title: t("toast.overdueRescheduled"),
+        description: t("toast.movedTasks", {
+          count: instances.length,
+          date: formatShortDate(new Date(`${targetDate}T00:00:00`)),
+        }),
+      });
+      await fetchTasks();
     } catch (err) {
-        console.error("Failed to update task partial:", err.response?.data || err.message);
-        toast({ variant: "destructive", title: "Error", description: "Failed to update task property." });
+      console.error("Failed to reschedule overdue tasks:", err.response?.data || err.message);
+      toast({
+        variant: "destructive",
+        title: t("toast.rescheduleError"),
+        description: getErrorMessage(err, t("toast.rescheduleFailed")),
+      });
     } finally {
-        setIsLoading(false);
+      setIsLoading(false);
     }
-};
+  };
 
+  const handleUpdateTaskPartial = async (taskId, updateData) => {
+    try {
+      const response = await api.patch(`/tasks/${taskId}/`, updateData);
+      setTasks((prevTasks) =>
+        prevTasks.map((task) => (task.id === taskId ? response.data : task))
+      );
+      await fetchTasks();
+    } catch (err) {
+      console.error("Failed to update task partial:", err.response?.data || err.message);
+      toast({
+        variant: "destructive",
+        title: t("toast.error"),
+        description: getErrorMessage(err, t("toast.updateFailed")),
+      });
+    }
+  };
+
+  const stats = [
+    {
+      key: "remaining",
+      icon: ListTodo,
+      className: "text-sky-500",
+      value: t("dashboard.leftToday", { count: analytics?.todays_remaining_tasks ?? 0 }),
+    },
+    {
+      key: "rate",
+      icon: TrendingUp,
+      className: "text-emerald-500",
+      value: t("dashboard.weekly", { count: analytics?.completion_rate_weekly ?? 0 }),
+    },
+    {
+      key: "streak",
+      icon: Flame,
+      className: "text-orange-500",
+      value: t("dashboard.streak", { count: analytics?.completion_streak_days ?? 0 }),
+    },
+    {
+      key: "focus",
+      icon: Timer,
+      className: "text-violet-500",
+      value: t("dashboard.focusTime", { count: analytics?.focus_minutes_today ?? 0 }),
+    },
+  ];
 
   return (
-    <div className="container mx-auto p-4">
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-3xl font-bold">Task Dashboard</h1>
-        <Button onClick={() => handleOpenModal()}> 
-          <PlusCircle className="mr-2 h-4 w-4" /> Create New Task
-        </Button>
+    <div className="mx-auto max-w-5xl space-y-5">
+      {/* Header row */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight">{t("dashboard.todayTasks")}</h1>
+            <span className="rounded-full border border-border bg-secondary/60 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+              {headerDate}
+            </span>
+          </div>
+
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {isInitialLoading ? (
+              [0, 1, 2, 3].map((index) => (
+                <Skeleton key={index} className="h-3 w-20" />
+              ))
+            ) : (
+              stats.map((stat, index) => {
+                const Icon = stat.icon;
+                return (
+                  <React.Fragment key={stat.key}>
+                    {index > 0 && (
+                      <span className="text-muted-foreground/40" aria-hidden="true">
+                        •
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1">
+                      <Icon className={`h-3.5 w-3.5 ${stat.className}`} />
+                      {stat.value}
+                    </span>
+                  </React.Fragment>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-full border border-border bg-secondary/60 p-0.5">
+            {[
+              { value: "list", label: t("dashboard.list") },
+              { value: "calendar", label: t("dashboard.calendar") },
+            ].map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => setView(option.value)}
+                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+                  view === option.value
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+
+          <Button
+            type="button"
+            onClick={() => handleOpenModal()}
+            className="h-8 gap-1.5 rounded-full bg-foreground px-4 text-xs font-semibold text-background hover:bg-foreground/90 dark:bg-[#efe6cf] dark:text-[#0c1322] dark:hover:bg-[#f6efe0]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t("dashboard.newTask")}
+          </Button>
+        </div>
       </div>
 
-      {isLoading && !isModalOpen && <p>Loading data...</p>} {/* Show loading only if modal is not open or for background fetches */}
-      {error && <p className="text-red-500">{error}</p>}
+      {error && <p className="text-sm text-destructive">{error}</p>}
 
-      <Tabs defaultValue="list" className="w-full">
-        <TabsList className="grid w-full grid-cols-2">
-          <TabsTrigger value="list">List View</TabsTrigger>
-          <TabsTrigger value="calendar">Calendar View</TabsTrigger>
-        </TabsList>
-        <TabsContent value="list">
-          <TaskListView 
-            tasks={tasks} 
-            scheduledTasks={scheduledTasks} // Pass scheduledTasks to TaskListView
-            onEditTask={handleOpenModal} 
-            onDeleteTask={handleDeleteTask} 
-            onUpdateTask={handleUpdateTaskPartial} 
-          />
-        </TabsContent>
-        <TabsContent value="calendar">
-          <TaskCalendarView 
-            scheduledTasks={scheduledTasks} 
-            onEditTask={handleOpenModal} 
-            onUpdateScheduledTask={handleUpdateScheduledTaskPartial} 
-          />
-        </TabsContent>
-      </Tabs>
+      {view === "list" ? (
+        <TaskListView
+          tasks={tasks}
+          scheduledTasks={scheduledTasks}
+          isLoading={isInitialLoading}
+          onEditTask={handleOpenModal}
+          onDeleteTask={handleDeleteTask}
+          onUpdateTask={handleUpdateTaskPartial}
+          onCreateTask={() => handleOpenModal()}
+          onRescheduleOverdue={handleRescheduleOverdue}
+          onQuickAdd={handleQuickAdd}
+          isQuickAdding={isQuickAdding}
+        />
+      ) : (
+        <TaskCalendarView
+          scheduledTasks={scheduledTasks}
+          onEditTask={handleOpenModal}
+          onUpdateScheduledTask={handleUpdateScheduledTaskPartial}
+        />
+      )}
 
       {isModalOpen && (
-        <TaskModal 
-          isOpen={isModalOpen} 
-          onClose={handleCloseModal} 
-          onSave={handleSaveTask} 
-          task={editingTask} 
-          isLoading={isLoading} // Pass loading state to modal for disabling form elements
+        <TaskModal
+          isOpen={isModalOpen}
+          onClose={handleCloseModal}
+          onSave={handleSaveTask}
+          task={editingTask}
+          isLoading={isLoading}
         />
       )}
     </div>
@@ -258,4 +418,3 @@ function DashboardPage() {
 }
 
 export default DashboardPage;
-

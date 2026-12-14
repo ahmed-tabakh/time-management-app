@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from django.contrib.auth.models import User
-from .models import Task, PomodoroSession, ScheduledTask # Import new model
+from .models import Task, PomodoroSession, ScheduledTask
 from django.contrib.auth.password_validation import validate_password
 from django.core import exceptions as django_exceptions
 
@@ -63,13 +63,22 @@ class TaskSerializer(serializers.ModelSerializer):
 # New Serializer for ScheduledTask model
 class ScheduledTaskSerializer(serializers.ModelSerializer):
     user = serializers.ReadOnlyField(source="user.username")
-    task_title = serializers.ReadOnlyField(source="task.title") # Include task title for easier display
-    task_frequency = serializers.ReadOnlyField(source="task.frequency") # Include frequency for context
+    task_title = serializers.ReadOnlyField(source="task.title")
+    task_frequency = serializers.ReadOnlyField(source="task.frequency")
+    task_priority = serializers.ReadOnlyField(source="task.priority")
+    task_repetitions = serializers.ReadOnlyField(source="task.repetitions")
 
     class Meta:
         model = ScheduledTask
-        fields = ["id", "user", "task", "task_title", "task_frequency", "scheduled_date", "instance_number", "is_completed", "created_at", "updated_at"]
-        read_only_fields = ["user", "task_title", "task_frequency", "created_at", "updated_at"]
+        fields = ["id", "user", "task", "task_title", "task_frequency", "task_priority", "task_repetitions", "scheduled_date", "instance_number", "is_completed", "created_at", "updated_at"]
+        read_only_fields = ["user", "task_title", "task_frequency", "task_priority", "task_repetitions", "created_at", "updated_at"]
+
+    def validate_task(self, value):
+        """Ensure the task belongs to the requesting user."""
+        request = self.context.get("request")
+        if request and hasattr(request, "user") and value.user != request.user:
+            raise serializers.ValidationError("Cannot schedule another user's task.")
+        return value
 
 # Serializer to handle the input from the frontend schedule builder (Step 4)
 class ScheduleSaveSerializer(serializers.Serializer):
@@ -106,3 +115,23 @@ class PomodoroSessionSerializer(serializers.ModelSerializer):
         model = PomodoroSession
         fields = ["id", "user", "scheduled_task", "scheduled_task_details", "task", "start_time", "duration_minutes"]
         read_only_fields = ["start_time", "scheduled_task_details"]
+
+    def validate_task(self, value):
+        """Ensure the task belongs to the requesting user."""
+        request = self.context.get("request")
+        if value and request and hasattr(request, "user") and value.user != request.user:
+            raise serializers.ValidationError("Cannot log Pomodoro for another user's task.")
+        return value
+
+    def validate_scheduled_task(self, value):
+        """Ensure the scheduled task belongs to the requesting user."""
+        request = self.context.get("request")
+        if value and request and hasattr(request, "user") and value.user != request.user:
+            raise serializers.ValidationError("Cannot log Pomodoro for another user's scheduled task.")
+        return value
+
+    def validate_duration_minutes(self, value):
+        """Bound duration to reasonable range."""
+        if value < 1 or value > 480:
+            raise serializers.ValidationError("Duration must be between 1 and 480 minutes.")
+        return value

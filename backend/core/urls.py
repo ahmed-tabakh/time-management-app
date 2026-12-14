@@ -6,25 +6,22 @@ The `urlpatterns` list routes URLs to views. For more information please see:
 Examples:
 Function views
     1. Add an import:  from my_app import views
-    2. Add a URL to urlpatterns:  path(", views.home, name=\'home\')
+    2. Add a URL to urlpatterns:  path(", views.home, name='home')
 Class-based views
     1. Add an import:  from other_app.views import Home
-    2. Add a URL to urlpatterns:  path(", Home.as_view(), name=\'home\')
+    2. Add a URL to urlpatterns:  path(", Home.as_view(), name='home')
 Including another URLconf
     1. Import the include() function: from django.urls import include, path
-    2. Add a URL to urlpatterns:  path(\'blog/\', include(\'blog.urls\'))
+    2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 from django.contrib import admin
-from django.urls import path, include # Import include
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from django.urls import path, include, re_path
+
+from .views import spa_index
 
 urlpatterns = [
-    # Other paths...
-    path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path("admin/", admin.site.urls),
-    path("api/", include("api.urls")), # Include API urls
+    path("api/", include("api.urls")),
+    # SPA catch-all: every non-API route renders the React app.
+    re_path(r"^(?!api/|admin/|static/).*$", spa_index, name="spa-index"),
 ]
-
-
-

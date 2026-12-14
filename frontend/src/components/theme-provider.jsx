@@ -2,35 +2,41 @@
 import { createContext, useContext, useEffect, useState } from "react"
 
 const ThemeProviderContext = createContext({
-  theme: "light", // Default to light (Normal Mode)
+  theme: "light",
   setTheme: () => null,
 })
 
+const systemTheme = () =>
+  window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+
+const applyTheme = (theme) => {
+  const resolved = theme === "system" ? systemTheme() : theme
+  const root = window.document.documentElement
+  root.classList.remove("light", "dark")
+  root.classList.add(resolved)
+}
+
 export function ThemeProvider({ children, defaultTheme = "light", storageKey = "vite-ui-theme", ...props }) {
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem(storageKey) || defaultTheme
-  )
+  const [theme, setTheme] = useState(() => {
+    const stored = localStorage.getItem(storageKey)
+    return ["light", "dark", "system"].includes(stored) ? stored : defaultTheme
+  })
 
   useEffect(() => {
-    const root = window.document.documentElement
+    applyTheme(theme)
 
-    root.classList.remove("light", "dark") // Remove any existing theme class
-    // Add the current theme class ('light' or 'dark')
-    // This ensures that if theme is somehow not 'light' or 'dark', no class is added beyond removing old ones.
-    if (theme === "light" || theme === "dark") {
-      root.classList.add(theme)
-    }
-    // If a theme was previously stored that isn't light or dark (e.g. "system" from a past version),
-    // it will default to no specific theme class being added here, effectively falling back to browser defaults
-    // or un-themed styles until a valid theme ('light' or 'dark') is set via the switcher.
-    // However, since ThemeSwitcher now only sets 'light' or 'dark', and default is 'light',
-    // this should robustly set 'light' or 'dark'.
+    // Follow the OS setting live while "system" is selected.
+    if (theme !== "system") return
+    const media = window.matchMedia("(prefers-color-scheme: dark)")
+    const onChange = () => applyTheme("system")
+    media.addEventListener("change", onChange)
+    return () => media.removeEventListener("change", onChange)
   }, [theme])
 
   const value = {
     theme,
     setTheme: (newTheme) => {
-      if (newTheme === "light" || newTheme === "dark") {
+      if (["light", "dark", "system"].includes(newTheme)) {
         localStorage.setItem(storageKey, newTheme)
         setTheme(newTheme)
       }
@@ -52,4 +58,3 @@ export const useTheme = () => {
 
   return context
 }
-
